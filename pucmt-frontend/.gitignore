@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Production build
+build/
+
+# Environment files
+.env
+!.env.example
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
+prompt.txt

@@ -1,0 +1,34 @@
+docker compose up 
+docker compose down
+docker compose exec api python scripts/run_pipeline.py --country Cameroon
+docker compose up -build -d
+docker compose exec redis redis-cli FLUSHALL
+docker compose exec db psql -U pucmt -d pucmt_db -c "DELETE FROM clusters WHERE country = 'Ghana'"
+docker compose exec db psql -U pucmt -d pucmt_db -c "TRUNCATE TABLE clusters;" 
+docker compose exec db psql -U pucmt -d pucmt_db \
+  -c "DELETE FROM clusters WHERE level = 'community';"
+docker compose exec api python scripts/download_data.py \
+  --country nigeria --state Lagos --only-communities --force
+docker compose exec api python scripts/run_pipeline.py \
+  --country nigeria --state Lagos
+docker compose exec db psql -U pucmt -d pucmt_db \
+  -c "DELETE FROM clusters WHERE parent_state = 'Abuja' AND level = 'community';"
+
+
+--------------------------------------------------------------------------------
+How to get state with two word data
+--------------------------------------------------------------------------------
+docker compose exec api python scripts/download_data.py \
+  --country nigeria --state "Rivers" --only-communities
+
+docker compose exec api python scripts/run_pipeline.py \
+  --country nigeria --state "Rivers"
+
+
+----------------------------------------------------------------------------
+Key things to know 
+----------------------------------------------------------------------------
+NASA Nightlight 
+-- VNP46A2 (daily) or VNP46A4 (annual)
+-- Collection → Product → Year → Day → then pick the tiles for your country
+-- main endpoint -> ladsweb.modaps.eosdis.nasa.gov/archive/allData/

@@ -1,0 +1,1603 @@
+================================================================================
+PUCMT BACKEND PROJECT - COMPREHENSIVE DOCUMENTATION
+Productive Use Cluster Mapping Tool (Multi-Country Africa Platform)
+================================================================================
+
+PROJECT OVERVIEW:
+================================================================================
+PUCMT is a FastAPI backend that processes geospatial and economic data across
+54 African countries to compute "investability scores" for rural clusters
+(geographic areas). These scores help identify high-potential zones for 
+business development, electrification, and investment.
+
+The system ingests:
+- Satellite nightlight intensity data (NASA Black Marble)
+- Population density data (WorldPop)
+- Small and Medium Enterprise (SME) data
+- Power grid distance metrics
+- Market activity indicators
+
+OUTPUT: GeoJSON APIs serving cluster data with scores ranked by investability
+
+
+================================================================================
+FOLDER STRUCTURE & PURPOSE
+================================================================================
+
+ROOT LEVEL FILES:
+─────────────────
+alembic.ini
+  Purpose: Configuration file for Alembic database migrations tool
+  Used: Database schema versioning and rollback capability
+  Variables: Connection string, migration folder paths
+
+docker-compose.yml
+  Purpose: Docker Compose configuration for containerized deployment
+  Includes: FastAPI app, PostgreSQL database, Redis cache service
+  Usage: Run entire stack with: docker compose up -d
+
+Dockerfile
+  Purpose: Docker image build configuration for FastAPI app
+  Contains: Python 3.11, dependencies installation, entry point
+
+requirements.txt
+  Purpose: Python package dependencies list
+  Key packages: FastAPI, SQLAlchemy, GeoPandas, Rasterio, Redis
+
+dependencies.txt
+  Purpose: System-level dependencies (brew, apt packages)
+  Includes: PostgreSQL, PostGIS, GDAL, PROJ, Spatialindex, Redis
+
+pytest.ini
+  Purpose: Pytest test runner configuration
+  Defines: Test discovery patterns, asyncio mode settings
+
+README.md
+  Purpose: Quick start guide
+  Contains: Docker setup, local Python setup, API endpoints reference, 
+           scoring algorithm formula
+
+
+ALEMBIC/ FOLDER:
+────────────────
+Purpose: Database migration version control (empty in this project, prepared
+         for future schema changes)
+
+alembic/env.py
+  Purpose: Alembic runtime environment configuration
+  Defines: How migrations are applied (upgrade/downgrade logic)
+
+alembic/script.py.mako
+  Purpose: Template for generating new migration files
+
+alembic/versions/
+  Purpose: Stores individual migration files (currently empty)
+
+
+APP/ FOLDER (Main Application):
+────────────────────────────────
+
+app/__init__.py
+  Purpose: Package initializer (empty in Python 3+)
+
+app/main.py
+  Purpose: FastAPI application entry point
+  Defines:
+    - create_app(): Factory function creating FastAPI instance
+    - lifespan handler: Startup (DB initialization, Redis connection, logging)
+                        Shutdown (cache cleanup, DB disposal)
+    - CORS middleware: Allows cross-origin requests from frontend
+    - GZIP middleware: Compresses responses over 1KB
+  Usage: Started with: uvicorn app.main:app --reload
+
+
+app/api/ FOLDER:
+────────────────
+Purpose: API routing and endpoint definitions
+
+app/api/__init__.py
+  Purpose: Package initializer
+
+app/api/router.py
+  Purpose: Main API router aggregator
+  Functions:
+    - Imports all route modules (clusters, heatmap, health)
+    - Combines them into single api_router object
+    - Used by main.py to register all endpoints
+  Routes Included:
+    - GET /health
+    - GET /countries
+    - GET /clusters/*
+    - GET /heatmap
+
+app/api/routes/ FOLDER:
+  Purpose: Individual endpoint definitions
+
+  clusters.py
+    Purpose: Cluster data retrieval endpoints
+    
+    Key Functions:
+      - list_countries() → GET /countries
+        Returns: All 54 African countries with metadata (name, ISO code, 
+                region, center coordinates, bounding box)
+        Params: None
+        Cache: No (small static data)
+    
+      - list_clusters() → GET /clusters
+        Returns: GeoJSON FeatureCollection of clusters (paginated)
+        Params: 
+          * country: Filter by country key (e.g., 'kenya')
+          * min_score: Minimum investability score (0-100)
+          * max_score: Maximum investability score (0-100)
+          * region: Filter by region name
+          * min_population: Filter by minimum population
+          * tier: Filter by score tier (HIGH/MED/LOW)
+          * page: Page number (1-based)
+          * page_size: Results per page (1-500)
+        Cache: Yes (Redis with country key included to prevent cross-country bleed)
+        Query Logic:
+          - Filters clusters in database using SQLAlchemy
+          - Converts geometries to GeoJSON format
+          - Paginates results
+      
+      - get_cluster_by_id() → GET /clusters/{cluster_id}
+        Returns: Detailed cluster info including all raw metrics and scores
+        Params: cluster_id (UUID of cluster)
+        Cache: Yes (Redis)
+        Extra Data: Latitude/longitude extracted from centroid geometry
+      
+      - get_top_clusters() → GET /clusters/top
+        Returns: Top N clusters by final score
+        Params: 
+          * country: Filter by country
+          * limit: Number of top clusters (default 50)
+        Cache: Yes
+      
+      - countries_router
+        Separate router for /countries endpoint (no /clusters prefix)
+
+  heatmap.py
+    Purpose: Heatmap visualization data
+    
+    Functions:
+      - get_heatmap() → GET /heatmap
+        Returns: Array of points with latitude, longitude, intensity (0-1)
+        Params:
+          * country: Filter by country key
+        Purpose: Visualization layer showing cluster density/scores on map
+        Calls: cluster_service.get_heatmap_data()
+  
+  health.py
+    Purpose: Service health monitoring
+    
+    Functions:
+      - health_check() → GET /health
+        Checks: Database connectivity, Redis connectivity
+        Returns: Status (ok/degraded), component statuses, version, 
+                 active country, timestamp
+      
+      - root() → GET /
+        Returns: Simple health message with app name, version, active country
+
+
+app/core/ FOLDER:
+─────────────────
+Purpose: Core configuration and utilities
+
+app/core/__init__.py
+  Purpose: Package initializer
+
+app/core/config.py
+  Purpose: Configuration settings management
+  
+  Key Exports:
+    
+    settings (Pydantic BaseSettings object)
+      Purpose: All environment variables and configuration
+      Key Variables:
+        - app_name: "PUCMT"
+        - app_version: Application version
+        - app_env: Environment (development/production)
+        - active_country: Currently active country (from .env ACTIVE_COUNTRY)
+        - database_url: PostgreSQL connection string (async)
+        - database_url_sync: PostgreSQL connection string (sync)
+        - redis_url: Redis connection string
+        - cache_ttl_seconds: Cache expiration time (default 3600)
+        - db_pool_size: Database connection pool size
+        - db_max_overflow: Max overflow connections
+        - debug: Debug mode flag
+        - log_level: Logging level (DEBUG/INFO/WARNING)
+        - cors_origins_list: Allowed CORS origins
+        - host: Server host (0.0.0.0)
+        - port: Server port (8000)
+        - weight_*: Scoring algorithm weights (sum to 1.0)
+          * weight_nightlight: 0.30
+          * weight_population: 0.25
+          * weight_sme: 0.20
+          * weight_grid_distance: 0.15
+          * weight_market_activity: 0.10
+        - Paths (templated with {country}):
+          * admin_boundaries_path
+          * nightlight_tiff_path
+          * population_tiff_path
+          * transmission_lines_path
+          * sme_csv_path
+    
+    AFRICA_COUNTRIES: Dict[str, Dict]
+      Purpose: Metadata for all 54 African countries
+      Structure: {
+        'country_key': {
+          'name': 'Country Name',
+          'iso': 'ISO_CODE',
+          'bbox': (minLon, minLat, maxLon, maxLat),
+          'center': (lat, lon),
+          'region': 'Geographic Region'
+        }
+      }
+      Countries: Nigeria, Ghana, Kenya, Ethiopia, Tanzania, DRC, Senegal,
+                Mozambique, Zambia, Egypt, South Africa, Madagascar, 
+                and 42 more African nations
+
+app/core/cache.py
+  Purpose: Redis caching layer management
+  
+  Key Functions:
+    
+    get_redis() → AsyncContext
+      Purpose: Returns Redis connection pool (singleton)
+      Returns: Async Redis client
+      Used by: All cache operations
+    
+    close_redis() → None
+      Purpose: Cleanup Redis connection on shutdown
+      Called by: Lifespan shutdown handler
+    
+    cache_get(key: str) → Dict|None
+      Purpose: Retrieve cached data from Redis
+      Returns: JSON-deserialized dict or None if not found
+      Error handling: Returns None on failure (doesn't crash)
+    
+    cache_set(key: str, value: Dict, ttl: int) → Bool
+      Purpose: Store data in Redis with expiration
+      Params:
+        * key: Cache key (string)
+        * value: Data to cache (dict)
+        * ttl: Time-to-live in seconds
+      Returns: True if successful, False on error
+      Usage: Called by all list/detail endpoints
+    
+    cache_delete(key: str) → Bool
+      Purpose: Delete single cache key
+    
+    cache_clear_pattern(pattern: str) → Int
+      Purpose: Delete all keys matching Redis glob pattern
+      Returns: Number of deleted keys
+      Usage: For cache invalidation after data updates
+
+app/core/logging.py
+  Purpose: Structured logging setup
+  
+  Key Functions:
+    
+    setup_logging() → None
+      Purpose: Configure loguru logger
+      Outputs:
+        - Console: Colored formatted logs (INFO and above)
+        - File: Daily rotating logs in logs/ folder
+          * Pattern: logs/pucmt_YYYY-MM-DD.log
+          * Retention: 14 days
+          * Compression: gzip
+      Format: [TIMESTAMP] [LEVEL] [MODULE] [MESSAGE]
+      Called by: FastAPI lifespan on startup
+
+
+app/db/ FOLDER:
+───────────────
+Purpose: Database configuration and session management
+
+app/db/__init__.py
+  Purpose: Package initializer
+
+app/db/session.py
+  Purpose: SQLAlchemy async engine and session configuration
+  
+  Key Exports:
+    
+    engine
+      Purpose: Async SQLAlchemy engine connected to PostgreSQL
+      Config:
+        - Pool size: Configurable from settings
+        - Max overflow: Configurable from settings
+        - Pool pre-ping: Checks connection health
+        - Echo: SQL logging (enabled if debug=True)
+    
+    AsyncSessionLocal
+      Purpose: Session factory for creating new DB sessions
+      Config:
+        - Expire on commit: False (objects remain attached)
+        - Autocommit: False (explicit transactions)
+        - Autoflush: False (manual flush control)
+    
+    Base (DeclarativeBase)
+      Purpose: ORM declarative base class
+      Used by: All model classes inherit from Base
+      Metadata: Base.metadata.create_all() initializes schema
+    
+    get_db() → AsyncGenerator[AsyncSession]
+      Purpose: Dependency injection function for FastAPI routes
+      Yields: New AsyncSession
+      Handling:
+        - Commits on success
+        - Rolls back on exception
+        - Closes session in finally block
+      Usage: Add 'db: AsyncSession = Depends(get_db)' to route params
+
+
+app/models/ FOLDER:
+───────────────────
+Purpose: SQLAlchemy ORM model definitions
+
+app/models/__init__.py
+  Purpose: Package initializer
+
+app/models/cluster.py
+  Purpose: Cluster database model (single table)
+  
+  Table: clusters
+  
+  Primary Key:
+    - id: UUID (auto-generated)
+  
+  Geographic Fields:
+    - geometry: PostGIS GEOMETRY (cluster boundary, EPSG:4326)
+    - centroid: PostGIS POINT (cluster center for quick lat/lon lookup)
+  
+  Identification Fields:
+    - name: String (cluster name, e.g., "Cluster_02_05")
+    - region: String (region name within country)
+    - state: String (state/province name)
+    - country: String (country name, not key)
+  
+  Raw Data Fields (extracted from source files):
+    - nightlight_raw: Float (mean nightlight intensity from satellite)
+    - population_raw: Integer (total population from raster)
+    - sme_count_raw: Integer (total SMEs/market activities)
+    - grid_distance_km_raw: Float (distance to nearest grid node in km)
+    - market_score_raw: Float (composite market activity score 0-100)
+  
+  Normalized Scores (0-1, before weighting):
+    - nightlight_score: Float
+    - population_score: Float
+    - sme_score: Float
+    - grid_distance_score: Float (inverted: farther = higher)
+    - market_activity_score: Float
+  
+  Final Score Fields:
+    - final_score: Float (0-100, weighted composite)
+    - score_tier: String (HIGH|MED|LOW based on score)
+    - score_breakdown: JSONB (component scores for frontend display)
+  
+  Metadata Fields:
+    - area_km2: Float (cluster area in square kilometers)
+    - elevation_m: Float (average elevation in meters)
+    - description: Text (cluster notes)
+    - data_source: String (e.g., "pipeline", "manual_entry")
+    - last_scored_at: DateTime (when scores were last computed)
+    - created_at: DateTime (record creation timestamp)
+    - updated_at: DateTime (record last update timestamp)
+  
+  __repr__()
+    Purpose: String representation for logging
+    Format: <Cluster id=UUID name='Name' country='Country' score=XX.X>
+
+
+app/schemas/ FOLDER:
+────────────────────
+Purpose: Pydantic validation schemas for API requests/responses
+
+app/schemas/__init__.py
+  Purpose: Package initializer
+
+app/schemas/cluster.py
+  Purpose: Request/response schemas for cluster endpoints
+  
+  Classes:
+    
+    GeoJSONGeometry (BaseModel)
+      Purpose: GeoJSON geometry object
+      Fields:
+        - type: String ("Point", "Polygon", etc.)
+        - coordinates: Any (format depends on type)
+    
+    ClusterProperties (BaseModel)
+      Purpose: GeoJSON feature properties
+      Fields:
+        - id: UUID string
+        - name: Cluster name
+        - region: Region name
+        - state: State name
+        - country: Country name
+        - population: Population count (aliased from population_raw)
+        - nightlight_intensity: Nightlight value (aliased from nightlight_raw)
+        - distance_from_grid: Grid distance km (aliased from grid_distance_km_raw)
+        - sme_count: SME count (aliased from sme_count_raw)
+        - score: Final investability score (aliased from final_score)
+        - score_tier: HIGH|MED|LOW
+        - score_breakdown: Dict[metric_name] = score_component
+        - area_km2: Area
+        - description: Notes
+        - last_scored_at: Last scoring timestamp
+    
+    ClusterFeature (BaseModel)
+      Purpose: Single GeoJSON feature
+      Structure:
+        - type: "Feature"
+        - geometry: GeoJSONGeometry object
+        - properties: ClusterProperties object
+    
+    ClusterFeatureCollection (BaseModel)
+      Purpose: GeoJSON FeatureCollection (batch response)
+      Fields:
+        - type: "FeatureCollection"
+        - features: List[ClusterFeature]
+        - total: Total features (not including pagination)
+    
+    ClusterDetailResponse (BaseModel)
+      Purpose: Detailed cluster response
+      Fields: All fields from ClusterProperties plus:
+        - longitude: Extracted from centroid
+        - latitude: Extracted from centroid
+        - created_at: Record creation time
+        - All individual component scores (nightlight_score, etc.)
+    
+    HeatmapPoint (BaseModel)
+      Purpose: Single heatmap point
+      Fields:
+        - lat: Latitude (-90 to 90)
+        - lng: Longitude (-180 to 180)
+        - intensity: Normalized intensity (0.0 to 1.0)
+    
+    ClusterFilterParams (BaseModel)
+      Purpose: Query parameters for cluster listing
+      Fields:
+        - min_score: Minimum score filter (0-100)
+        - max_score: Maximum score filter (0-100)
+        - country: Country key filter
+        - region: Region name filter
+        - min_population: Minimum population filter
+        - tier: Score tier filter (HIGH|MED|LOW)
+        - page: Page number (1-based)
+        - page_size: Results per page
+
+
+app/services/ FOLDER:
+─────────────────────
+Purpose: Business logic and data access layer
+
+app/services/__init__.py
+  Purpose: Package initializer, exports cluster_service singleton
+
+app/services/cluster_service.py
+  Purpose: All cluster data retrieval logic
+  
+  Key Functions:
+    
+    _row_to_geojson_feature(row) → Dict
+      Purpose: Convert database row to GeoJSON feature
+      Params: Row object from SQLAlchemy query
+      Returns: Dict with structure:
+        {
+          "type": "Feature",
+          "geometry": {geometry_json},
+          "properties": {cluster_properties}
+        }
+      Used by: get_clusters() to format batch responses
+    
+    ClusterService class
+      
+      async get_clusters(db: AsyncSession, filters: ClusterFilterParams) → Dict
+        Purpose: Retrieve paginated cluster list with filters
+        
+        Process:
+          1. Generate cache key including country + all filters
+          2. Check Redis cache (return if found)
+          3. Build SQLAlchemy WHERE clause:
+             - Score range: min_score ≤ final_score ≤ max_score
+             - Country: if filter provided, match country name
+             - Region: if filter provided, match region
+             - Population: if filter provided, population_raw ≥ min
+             - Tier: if filter provided, score_tier matches
+          4. Order by final_score descending
+          5. Apply pagination: offset=(page-1)*page_size, limit=page_size
+          6. Execute query
+          7. Convert rows to GeoJSON features
+          8. Cache result with TTL
+          9. Return: {type, features, total}
+        
+        Cache Key Format:
+          clusters:{country}:score={min}-{max}:region={region}:
+          pop={min_pop}:tier={tier}:page={page}:size={page_size}
+        
+        Caching: Important for cross-country isolation (prevents mixing data)
+      
+      async get_cluster_by_id(db: AsyncSession, cluster_id: str) → Dict|None
+        Purpose: Retrieve single cluster details
+        
+        Process:
+          1. Check Redis cache with key: cluster:detail:{cluster_id}
+          2. If not cached, query database by UUID
+          3. Extract latitude/longitude from centroid geometry
+          4. Build detailed response dict
+          5. Cache result
+          6. Return response or None if not found
+        
+        Returns: Includes all raw metrics and component scores
+      
+      async get_top_clusters(db: AsyncSession, limit: int, country: str) → List
+        Purpose: Get top N clusters by final score
+        
+        Process:
+          1. Build query filtered by country
+          2. Order by final_score descending
+          3. Limit to N results
+          4. Convert to GeoJSON features
+          5. Cache results
+          6. Return list
+      
+      async get_heatmap_data(db: AsyncSession, country: str) → List[Dict]
+        Purpose: Get heatmap visualization points
+        
+        Process:
+          1. Query all clusters for country (or all if no country)
+          2. Extract lat/lng from centroid
+          3. Normalize final_score to 0-1 range (intensity)
+          4. Return list of {lat, lng, intensity} points
+        
+        Usage: Frontend displays as heatmap overlay
+
+    cluster_service (instance)
+      Purpose: Singleton instance of ClusterService
+      Used by: All route handlers via import
+
+
+app/pipeline/ FOLDER:
+──────────────────────
+Purpose: Data processing pipeline (ETL)
+
+app/pipeline/__init__.py
+  Purpose: Package initializer
+
+app/pipeline/cluster_builder.py
+  Purpose: Main orchestrator for cluster dataframe creation
+  
+  Key Functions:
+    
+    load_admin_boundaries(path: str) → GeoDataFrame|None
+      Purpose: Load administrative boundary polygons from GeoJSON file
+      
+      Process:
+        1. Check if file exists at path
+        2. Read GeoJSON with GeoPandas
+        3. If CRS not EPSG:4326, reproject to 4326
+        4. Return GeoDataFrame
+      
+      Returns: GeoDataFrame with geometry column or None if file missing
+      Note: If admin boundaries are missing, pipeline auto-generates grid
+    
+    generate_grid_cells(country_key: str) → GeoDataFrame
+      Purpose: Generate regular grid of square cells over country
+      
+      Process:
+        1. Look up country metadata from AFRICA_COUNTRIES
+        2. Extract bbox (minx, miny, maxx, maxy)
+        3. Create 0.5° cells (~55km each) across bbox
+        4. For each cell, create box geometry
+        5. Assign cluster_id (UUID), name (Cluster_i_j), 
+           region, state, country
+      
+      Returns: GeoDataFrame with synthetic cluster geometries
+      Purpose: Fallback when no admin boundaries available
+      Note: Works for all 54 countries using standard bbox
+    
+    build_cluster_dataframe(
+      country_key: str = None,
+      admin_path: str = None,
+      nightlight_path: str = None,
+      population_path: str = None,
+      transmission_path: str = None,
+      sme_csv_path: str = None
+    ) → GeoDataFrame
+      Purpose: Main data pipeline - integrates all data sources into single GDF
+      
+      Process:
+        1. Resolve country key (default to settings.active_country)
+        2. Get country metadata from AFRICA_COUNTRIES
+        3. Resolve all file paths (use provided or settings defaults)
+        
+        4. STEP 1 - GEOMETRIES:
+           - Load admin boundaries or generate grid
+           - Standardize columns: id, name, region, state, country
+        
+        5. STEP 2 - NIGHTLIGHT:
+           - Call extract_nightlight_by_clusters(nightlight_path, gdf)
+           - Adds column: nightlight_raw
+        
+        6. STEP 3 - POPULATION:
+           - Call extract_population_from_raster(population_path, gdf)
+           - Adds column: population_raw
+        
+        7. STEP 4 - SME DATA:
+           - If CSV exists: read from file
+           - Otherwise: generate mock data
+           - Adds columns: sme_count_raw, market_score_raw
+        
+        8. STEP 5 - GRID DISTANCE:
+           - Call compute_grid_distances_vector(gdf, transmission_path, country_key)
+           - Adds column: grid_distance_km_raw
+        
+        9. STEP 6 - AREA CALCULATION:
+           - Project to EPSG:3857 (meters)
+           - Calculate area / 1e6 = km²
+           - Adds column: area_km2
+      
+      Returns: GeoDataFrame with all raw metrics populated
+      Note: If any data file missing, pipeline uses mock/fallback data
+            (pipeline completes successfully for all 54 countries)
+
+app/pipeline/nightlight_ingest.py
+  Purpose: NASA Black Marble nightlight data extraction
+  
+  Functions:
+    
+    extract_nightlight_by_clusters(
+      tiff_path: str,
+      clusters_gdf: GeoDataFrame,
+      band: int = 1,
+      stat: str = "mean"
+    ) → DataFrame
+      Purpose: Extract nightlight values from raster by cluster geometry
+      
+      Process:
+        1. Check if TIFF file exists
+        2. If missing: log warning, return zeros
+        3. Use rasterstats.zonal_stats() to compute statistics within geometries
+        4. Extract mean nightlight value per cluster (band=1, stat='mean')
+        5. Handle nodata values (-9999) → treat as 0
+      
+      Returns: DataFrame with columns: cluster_id, nightlight_mean
+      Note: Works with any GeoTIFF (NASA Black Marble VNP46A2/A4, etc.)
+      
+      Fallback: Returns zeros if file missing (doesn't crash pipeline)
+
+app/pipeline/population_ingest.py
+  Purpose: WorldPop population data extraction
+  
+  Functions:
+    
+    extract_population_from_raster(
+      tiff_path: str,
+      clusters_gdf: GeoDataFrame
+    ) → DataFrame
+      Purpose: Extract population from raster by cluster
+      
+      Process:
+        1. Check if TIFF exists
+        2. Use rasterstats.zonal_stats() with stats=['sum', 'mean']
+        3. Extract total population (sum) and density (mean)
+        4. Handle nodata (-99) → treat as 0
+      
+      Returns: DataFrame with columns: cluster_id, population_sum, 
+               population_mean_density
+      
+      Fallback: Call _mock_population() if file missing
+    
+    _mock_population(clusters_gdf: GeoDataFrame) → DataFrame
+      Purpose: Generate synthetic population data
+      
+      Process:
+        1. For each cluster, sample population from lognormal distribution
+        2. Mean: 8.5, Sigma: 1.2 (realistic African distribution)
+        3. Clip range: 500 to 500,000 people per cluster
+        4. Calculate density: population / 10
+      
+      Returns: DataFrame with same structure as real data
+      Purpose: Allows pipeline to run without real data (demo mode)
+    
+    generate_mock_sme_data(n_clusters: int, seed: int) → DataFrame
+      Purpose: Generate synthetic SME/market activity data
+      
+      Fields Generated:
+        - markets: Poisson(λ=3) — local markets per cluster
+        - agri_shops: Poisson(λ=5) — agricultural retailers
+        - repair_shops: Poisson(λ=2) — mechanical/electronics repair
+        - banks_mfi: Poisson(λ=1) — financial institutions
+        - transport_hubs: Poisson(λ=2) — bus stations, terminals
+      
+      Computed:
+        - sme_total: Sum of all business types
+        - market_activity_score: Weighted composite
+          * markets: 0.35 weight
+          * agri_shops: 0.25 weight
+          * repair_shops: 0.15 weight
+          * banks_mfi: 0.15 weight
+          * transport_hubs: 0.10 weight
+      
+      Returns: DataFrame with SME data for all clusters
+      Note: Uses same seed (42) each run for reproducibility
+
+app/pipeline/grid_distance.py
+  Purpose: Calculate distance from each cluster to nearest power grid node
+  
+  Functions:
+    
+    compute_grid_distances_vector(
+      clusters_gdf: GeoDataFrame,
+      transmission_path: str = None,
+      country_key: str = None
+    ) → DataFrame
+      Purpose: Compute great-circle distance to nearest grid access point
+      
+      Process:
+        1. If transmission_path provided and exists:
+           - Read transmission lines from GeoJSON
+           - For each cluster centroid, find nearest line feature
+           - Calculate distance in km
+        
+        2. Otherwise (transmission file missing):
+           - Use GRID_NODES[country_key] — predefined mock grid locations
+           - GRID_NODES contains 2-4 major city/substation coordinates per country
+           - For each cluster centroid, find nearest grid node
+           - Calculate distance in km using Haversine formula
+      
+      Returns: DataFrame with column: grid_distance_km
+      
+      Haversine Formula: Calculates great-circle distance between two points
+      Purpose: Proxies for grid infrastructure access
+      Rationale: Clusters closer to grid are lower cost for electrification
+      
+      GRID_NODES Coverage:
+        - Nigeria: [Lagos, Abuja, Kano, Rivers, Oyo coordinates]
+        - Kenya: [Nairobi, Mombasa, Nakuru, Kisumu]
+        - Ghana: [Accra, Kumasi, Tamale, Sekondi]
+        - And similar major cities/nodes for all 54 countries
+      
+      Data-less Operation: Pipeline works for all 54 countries even without
+                          transmission line files (uses GRID_NODES)
+
+app/pipeline/scoring.py
+  Purpose: Investability score computation algorithm
+  
+  Functions:
+    
+    minmax_normalize(series: Series, invert: bool = False) → Series
+      Purpose: Normalize metric to 0-1 scale
+      
+      Formula: (x - min) / (max - min)
+      
+      Invert Option:
+        - False (default): Higher raw value = higher normalized score
+                          (e.g., population)
+        - True: Higher raw value = lower normalized score
+               (e.g., grid distance — farther is less desirable)
+      
+      Edge Case: If all values same (min == max), returns zeros
+    
+    assign_tier(score: float) → str
+      Purpose: Convert final score to readable tier
+      
+      Logic:
+        - score ≥ 70 → "HIGH" (attractive for investment)
+        - 40 ≤ score < 70 → "MED" (moderate potential)
+        - score < 40 → "LOW" (marginal potential)
+    
+    compute_investability_scores(df: DataFrame) → DataFrame
+      Purpose: Main scoring pipeline (called for batch or rescore operations)
+      
+      Input: DataFrame with raw metric columns
+        - nightlight_raw
+        - population_raw
+        - sme_count_raw
+        - grid_distance_km_raw
+        - market_score_raw
+      
+      Process:
+        1. Coerce all columns to numeric (handle missing → 0)
+        
+        2. Normalize each metric to 0-1:
+           - nightlight_score = minmax_normalize(nightlight_raw)
+           - population_score = minmax_normalize(population_raw)
+           - sme_score = minmax_normalize(sme_count_raw)
+           - grid_distance_score = minmax_normalize(grid_distance_km_raw, invert=True)
+           - market_activity_score = minmax_normalize(market_score_raw)
+        
+        3. Compute weighted composite:
+           final_score = 100 × (
+             0.30 × nightlight_score      +
+             0.25 × population_score      +
+             0.20 × sme_score             +
+             0.15 × grid_distance_score   +
+             0.10 × market_activity_score
+           )
+        
+        4. Clip final score to 0-100 range
+        
+        5. Assign tier based on score
+        
+        6. Create score_breakdown dict with component scores:
+           {
+             "Nightlight": round(component * 100, 1),
+             "Population": ...,
+             "SME Density": ...,
+             "Grid Proximity": ...,
+             "Market Activity": ...
+           }
+        
+        7. Set last_scored_at timestamp
+        
+        8. Log summary: Total clusters, count by tier, average score
+      
+      Returns: DataFrame with all score columns populated
+      
+      Weights Rationale:
+        - Nightlight (30%): Proxy for economic activity, market proximity
+        - Population (25%): Local purchasing power, labor availability
+        - SME Density (20%): Existing enterprise ecosystem
+        - Grid Distance (15%): Infrastructure cost for electrification
+        - Market Activity (10%): Support system maturity
+
+
+SCRIPTS/ FOLDER:
+────────────────
+Purpose: Utility scripts for data initialization and pipeline execution
+
+scripts/__init__.py
+  Purpose: Package initializer (allows scripts to be imported)
+
+scripts/run_pipeline.py
+  Purpose: End-to-end data processing for single country
+  
+  Key Functions:
+    
+    run_full_pipeline(country_key: str = None, mock: bool = False)
+      Purpose: Complete data ETL and load to database
+      
+      Process:
+        1. Validate country key against AFRICA_COUNTRIES
+        2. Log pipeline start
+        3. Resolve all data file paths for country
+        4. Call build_cluster_dataframe() → clusters GeoDataFrame
+        5. Call compute_investability_scores() → add score columns
+        6. For each cluster:
+           - Convert geometry to PostGIS format (SRID 4326)
+           - Check if cluster already exists (by name)
+           - If exists: update all fields
+           - If new: insert with new UUID
+        7. Commit transaction
+        8. Log summary: clusters written, elapsed time
+      
+      Params:
+        - country_key: Country to process (e.g., 'nigeria', 'kenya')
+        - mock: Use mock data instead of real files
+      
+      Usage Examples:
+        python scripts/run_pipeline.py
+          → Uses ACTIVE_COUNTRY from .env, attempts real files
+        
+        python scripts/run_pipeline.py --country kenya
+          → Processes Kenya with real data files
+        
+        python scripts/run_pipeline.py --country ghana --mock
+          → Processes Ghana using synthetic data only
+    
+    rescore_only(country_key: str = None)
+      Purpose: Recompute scores for existing clusters (fast iteration)
+      
+      Process:
+        1. Query database for all clusters of specified country
+        2. Extract raw metric columns
+        3. Call compute_investability_scores()
+        4. Update each cluster's score fields in database
+        5. Set last_scored_at timestamp
+      
+      Usage: When you adjust scoring weights and want to rescore without
+             re-extracting raw data from files
+      
+      Speed: 10-100x faster than full pipeline (no data I/O)
+
+scripts/seed_data.py
+  Purpose: Generate demo/sample cluster data for any country
+  
+  Key Exports:
+    
+    AFRICA_REGIONS: Dict[country_key] → Dict[region] → {states, bbox}
+      Purpose: Geographic regions and their bounding boxes for each country
+      Examples:
+        - Nigeria: North Central, North East, North West, South East, 
+                  South South, South West
+        - Kenya: Nairobi, Coast, Rift Valley, Western, Eastern, Nyanza
+        - Ghana: Greater Accra, Ashanti, Northern, Western, Eastern, Volta
+        - Similar coverage for all 54 countries
+      
+      Usage: Randomly assigns clusters to regions when generating demo data
+      Fallback: _get_fallback_regions() for countries not yet mapped
+               (divides country into 4 quadrants: North, South, East, West)
+    
+    CLUSTER_TYPES: List[str]
+      Purpose: Cluster category labels
+      Values: ["Agricultural Hub", "Market Town", "Fishing Community",
+               "Mining Settlement", "Pastoral Area", "Border Community",
+               "Riverine Community", "Highland Village", "Valley Settlement"]
+    
+    random_polygon_in_bbox(minx, miny, maxx, maxy, size_deg) → Polygon
+      Purpose: Generate random polygon within bbox
+      
+      Process:
+        1. Pick random center point within bbox
+        2. Create box geometry of specified size around center
+        3. Return Polygon
+      
+      Usage: Create realistic cluster boundaries for demo
+    
+    generate_cluster_rows(country_key: str, n: int = 120, seed: int = 42)
+      Purpose: Generate N sample cluster records
+      
+      Process:
+        1. Get country metadata
+        2. Get regional division for that country
+        3. For each cluster (i=0 to n-1):
+           - Assign to region (round-robin)
+           - Pick region's state
+           - Generate random polygon within region bbox
+           - Assign name, description
+           - Create scores based on synthetic metrics
+      
+      Returns: List of cluster dicts ready for database insertion
+      
+      Notes: All data is synthetic but spatially realistic
+             Same seed (42) produces same clusters (reproducible)
+    
+    seed(country_key: str = None, count: int = 120)
+      Purpose: Insert sample clusters into database
+      
+      Process:
+        1. Call generate_cluster_rows(country_key, count)
+        2. Connect to database
+        3. For each row:
+           - Check if cluster name already exists
+           - If exists: skip (don't duplicate)
+           - If new: insert with synthetic scores
+        4. Commit transaction
+      
+      Usage: Initialize demo data for testing/frontend development
+      Example: seed('nigeria', count=200) → 200 Nigerian demo clusters
+  
+  CLI Usage:
+    python scripts/seed_data.py
+      → Seeds default country (from .env) with 120 clusters
+    
+    python scripts/seed_data.py --country ghana --count 150
+      → Seeds Ghana with 150 demo clusters
+    
+    python scripts/seed_data.py --country kenya
+      → Seeds Kenya with 120 clusters
+
+
+DATA/ FOLDER:
+──────────────
+Purpose: Raw geospatial data (downloaded externally, NOT provided in repo)
+
+data/raw/README.txt
+  Purpose: Documentation on data sources and download instructions
+  
+  Directory Structure:
+    data/raw/
+      ├── {country_key}/
+      │   ├── nightlight.tif          ← NASA Black Marble GeoTIFF
+      │   ├── population.tif          ← WorldPop raster
+      │   ├── transmission_lines.geojson  ← OSM power lines (optional)
+      │   ├── admin_boundaries.geojson    ← Admin polygons (optional)
+      │   └── sme_data.csv            ← Custom SME data (optional)
+      ├── {country_key}/
+      ├── ...
+      └── scripts/
+          └── (utility scripts for data processing)
+  
+  Data Source Details:
+    
+    NASA Black Marble (nightlight.tif)
+      Source: https://earthdata.nasa.gov/
+      Product: VNP46A2 (daily) or VNP46A4 (annual)
+      Registration: Required (free via Earthdata Login)
+      Format: GeoTIFF, Band 1 = nightlight intensity
+      Resolution: ~500m
+      Coverage: Global, 1993-present
+      Cost: Free
+      Why: Proxy for economic activity and electrification
+    
+    WorldPop (population.tif)
+      Source: https://www.worldpop.org/
+      Product: Unconstrained individual countries (2020, 1km resolution)
+      Registration: Not required
+      Format: GeoTIFF
+      Naming: {ISO3}_ppp_2020_1km_Aggregated.tif (rename to population.tif)
+      Resolution: 1km
+      Coverage: Most countries, yearly from 2000
+      Cost: Free
+      Why: Local market size, labor availability, development needs
+    
+    OpenStreetMap Transmission Lines (transmission_lines.geojson)
+      Source: https://download.geofabrik.de/africa/
+      Format: OSM .pbf → convert to GeoJSON
+      Command: ogr2ogr -f GeoJSON out.geojson in.osm.pbf lines \
+                       -where "power='line' OR power='cable'"
+      Resolution: ~10m
+      Coverage: Varies by country (good for major countries)
+      Cost: Free
+      Why: Grid infrastructure — essential for electrification projects
+      Fallback: If missing, pipeline uses GRID_NODES from grid_distance.py
+               (works for all 54 countries)
+    
+    Admin Boundaries (admin_boundaries.geojson)
+      Source: https://gadm.org/
+      Level: Level 2 (district/LGA)
+      Format: GeoJSON
+      Coverage: 210+ countries including all 54 Africa
+      Cost: Free
+      Why: Spatial clustering and region assignment
+      Fallback: If missing, pipeline generates regular 0.5° grid
+               (works well for demo/prototyping)
+    
+    SME Data (sme_data.csv)
+      Format: CSV with columns: cluster_id, sme_total, market_score, etc.
+      Custom: User-provided or collected surveys
+      Fallback: If missing, pipeline generates mock SME data via 
+               generate_mock_sme_data()
+      Why: Existing business ecosystem strength indicator
+
+data/raw/scripts/
+  Purpose: Utility scripts for data processing (not included in base repo)
+  Potential Contents:
+    - Download scripts for each data source
+    - Raster mosaic/crop utilities
+    - Boundary validation scripts
+
+
+TESTS/ FOLDER:
+───────────────
+Purpose: Unit and integration tests
+
+tests/__init__.py
+  Purpose: Package initializer
+
+tests/test_clusters.py
+  Purpose: API endpoint tests and scoring algorithm tests
+  
+  Framework: Pytest with AsyncIO support
+  Fixtures:
+    - anyio_backend: Sets async backend to asyncio
+    - client: AsyncClient connected to FastAPI app
+  
+  Test Cases:
+    
+    test_root() → GET /
+      Verifies: Root endpoint returns 200
+    
+    test_health() → GET /health
+      Verifies: Health endpoint returns status, active_country fields
+    
+    test_list_countries() → GET /countries
+      Verifies: Returns all 54 countries
+      Validates: nigeria, kenya in response
+    
+    (More tests can be added for cluster endpoints, scoring logic, etc.)
+  
+  Run Tests: pytest tests/ -v
+
+
+SQL/ FOLDER:
+─────────────
+Purpose: Database schema definitions
+
+sql/schema.sql
+  Purpose: Initial PostgreSQL schema creation
+  
+  Contains:
+    - CREATE EXTENSION postgis (for geospatial types)
+    - CREATE TABLE clusters (DDL matching Cluster ORM model)
+    - Column definitions with types, constraints, indexes
+    - Spatial indexes for geometry/centroid columns
+  
+  Usage: Applied during first database initialization or manual schema setup
+  Note: With SQLAlchemy ORM, this is auto-generated from Base.metadata
+
+
+LOGS/ FOLDER:
+──────────────
+Purpose: Application log files (created at runtime)
+
+logs/pucmt_YYYY-MM-DD.log
+  Purpose: Daily rotating log file
+  Format: [TIMESTAMP] [LEVEL] [MODULE] [MESSAGE]
+  Rotation: Daily at midnight
+  Retention: 14 days
+  Compression: Old files gzipped
+  Example: logs/pucmt_2024-04-26.log
+
+
+================================================================================
+FUNCTION & VARIABLE REFERENCE BY PURPOSE
+================================================================================
+
+DATA EXTRACTION FUNCTIONS (Get raw data from files):
+──────────────────────────────────────────────────
+extract_nightlight_by_clusters()
+  File: app/pipeline/nightlight_ingest.py
+  Reads: TIFF file
+  Returns: DataFrame with nightlight_mean column
+
+extract_population_from_raster()
+  File: app/pipeline/population_ingest.py
+  Reads: TIFF file
+  Returns: DataFrame with population_sum column
+
+_mock_population()
+  File: app/pipeline/population_ingest.py
+  Reads: Nothing (generates synthetic data)
+  Returns: DataFrame with population_sum column
+
+generate_mock_sme_data()
+  File: app/pipeline/population_ingest.py
+  Reads: Nothing (generates synthetic data)
+  Returns: DataFrame with sme_total, market_activity_score
+
+compute_grid_distances_vector()
+  File: app/pipeline/grid_distance.py
+  Reads: GeoJSON (transmission lines) or uses GRID_NODES
+  Returns: DataFrame with grid_distance_km column
+
+
+DATA TRANSFORMATION FUNCTIONS (Process extracted data):
+───────────────────────────────────────────────────────
+load_admin_boundaries()
+  Loads admin boundary GeoJSON
+  Returns: GeoDataFrame
+
+generate_grid_cells()
+  Generates synthetic grid cells
+  Returns: GeoDataFrame
+
+build_cluster_dataframe()
+  Main orchestrator — calls all data extraction functions
+  Returns: GeoDataFrame with all metrics
+
+minmax_normalize()
+  Normalizes metric column to 0-1
+  Returns: Series
+
+
+SCORING FUNCTIONS (Compute investability):
+───────────────────────────────────────────
+compute_investability_scores()
+  Main scoring pipeline
+  Returns: DataFrame with score columns
+
+assign_tier()
+  Categorizes score into tier
+  Returns: String (HIGH|MED|LOW)
+
+
+DATABASE FUNCTIONS (Persist and retrieve data):
+────────────────────────────────────────────────
+get_db()
+  Provides AsyncSession dependency
+  Returns: AsyncSession generator
+
+run_full_pipeline()
+  Calls all pipeline functions and saves to DB
+  Returns: None (side effect: database updated)
+
+rescore_only()
+  Updates scores for existing clusters
+  Returns: None (side effect: database updated)
+
+seed()
+  Generates demo data and saves to DB
+  Returns: None (side effect: database updated)
+
+
+API RETRIEVAL FUNCTIONS (Fetch data for responses):
+────────────────────────────────────────────────────
+cluster_service.get_clusters()
+  Filters and paginates clusters
+  Returns: Dict (GeoJSON FeatureCollection)
+
+cluster_service.get_cluster_by_id()
+  Gets single cluster details
+  Returns: Dict (cluster detail)
+
+cluster_service.get_top_clusters()
+  Gets top N clusters by score
+  Returns: List (GeoJSON features)
+
+cluster_service.get_heatmap_data()
+  Gets points for heatmap
+  Returns: List[Dict] with lat/lng/intensity
+
+
+CACHING FUNCTIONS (Store computed data):
+────────────────────────────────────────
+cache_get()
+  Retrieves cached data from Redis
+  Returns: Dict or None
+
+cache_set()
+  Stores data in Redis
+  Returns: Bool
+
+cache_delete()
+  Removes single key
+  Returns: Bool
+
+cache_clear_pattern()
+  Removes multiple keys matching pattern
+  Returns: Int (count deleted)
+
+
+UTILITY FUNCTIONS:
+──────────────────
+setup_logging()
+  Configures loguru logger
+  Returns: None
+
+health_check()
+  Checks database and cache status
+  Returns: Dict (health report)
+
+list_countries()
+  Returns all 54 countries
+  Returns: Dict with country list
+
+
+CONFIGURATION VARIABLES:
+────────────────────────
+settings (from app/core/config.py)
+  Purpose: All environment-based configuration
+  Key properties: app_name, app_version, database_url, redis_url,
+                  active_country, weights, paths, etc.
+
+AFRICA_COUNTRIES
+  Purpose: Metadata for all 54 African countries
+  Structure: Dict[country_key] → {name, iso, bbox, center, region}
+
+AFRICA_REGIONS
+  Purpose: Regional divisions for each country
+  Structure: Dict[country_key] → Dict[region] → {states, bbox}
+
+GRID_NODES
+  Purpose: Mock grid node coordinates for all 54 countries
+  Structure: Dict[country_key] → List[(lat, lon), ...]
+
+CLUSTER_TYPES
+  Purpose: Sample cluster categories for demo data
+  Structure: List[str]
+
+
+================================================================================
+CRITICAL QUESTION: DATA FETCHING
+================================================================================
+
+Q: "Is there a function that gets the data required in the data folder 
+    or do I have to get it manually?"
+
+ANSWER:
+────────
+
+SHORT ANSWER: You must download the data manually. The pipeline reads data
+              FROM files but doesn't download them.
+
+DETAILED EXPLANATION:
+
+1. DATA EXTRACTION (Yes, automated):
+   The pipeline HAS functions that extract data from downloaded files:
+   
+   ✓ extract_nightlight_by_clusters() → reads TIFF file
+   ✓ extract_population_from_raster() → reads TIFF file
+   ✓ compute_grid_distances_vector() → reads GeoJSON or uses mock nodes
+   ✓ load_admin_boundaries() → reads GeoJSON
+   
+   These are called automatically by build_cluster_dataframe() in run_pipeline.py
+   So data extraction is FULLY AUTOMATED.
+
+2. DATA DOWNLOADING (NO, manual):
+   What is NOT automated:
+   ✗ Downloading NASA Black Marble nightlight data
+   ✗ Downloading WorldPop population raster
+   ✗ Downloading OSM power transmission lines
+   ✗ Downloading GADM administrative boundaries
+   
+   You must manually download these from:
+   - NASA Earthdata: https://earthdata.nasa.gov/
+   - WorldPop: https://www.worldpop.org/
+   - GeoFabrik: https://download.geofabrik.de/
+   - GADM: https://gadm.org/
+
+3. FALLBACK BEHAVIOR (Can run without data):
+   The pipeline gracefully handles missing files:
+   
+   ✓ Missing nightlight.tif → returns zero values
+   ✓ Missing population.tif → generates mock population data
+   ✓ Missing transmission_lines.geojson → uses GRID_NODES (mock 2-4 major cities)
+   ✓ Missing admin_boundaries.geojson → generates regular grid cells
+   ✓ Missing sme_data.csv → generates mock SME data
+   
+   This means:
+   - Pipeline works for ALL 54 countries even without real data
+   - Demo/testing is fully possible with no downloads
+   - Production should use real data for accuracy
+
+4. FULL DATA vs PARTIAL DATA OPTIONS:
+   
+   Option A - NO Real Data (DEMO/TESTING):
+     python scripts/run_pipeline.py --country nigeria --mock
+     ✓ Uses all synthetic data
+     ✓ Clusters created immediately
+     ✓ Scores realistic but not accurate
+   
+   Option B - Gradual Data Addition:
+     python scripts/run_pipeline.py --country nigeria
+     → Attempts to read files from data/raw/nigeria/
+     → Uses real files if present
+     → Uses fallbacks for missing files
+     ✓ Mix of real and synthetic data
+     ✓ Scores become more accurate as files added
+   
+   Option C - Full Real Data:
+     1. Download all 4-5 data files per country
+     2. Place in data/raw/{country_key}/
+     3. Run: python scripts/run_pipeline.py --country {country_key}
+     ✓ All data is real
+     ✓ Most accurate scores
+
+5. RECOMMENDED WORKFLOW:
+
+   STEP 1: Test with mock data (no downloads needed)
+   ──────────────────────────────────────────────────
+   python scripts/seed_data.py --country nigeria --count 50
+   → Creates 50 demo clusters with synthetic scores
+   → Verify API endpoints and frontend integration
+   → Takes: 5 seconds
+   
+   STEP 2: Run pipeline with mock data
+   ────────────────────────────────────
+   python scripts/run_pipeline.py --country nigeria --mock
+   → Creates Nigeria clusters from synthetic data
+   → Uses grid cells instead of real admin boundaries
+   → Generate mock population, nightlight, SME data
+   → Takes: 30 seconds
+   
+   STEP 3: Add real data files progressively
+   ──────────────────────────────────────────
+   Download WorldPop only (easiest):
+     → Place NGA_ppp_2020_1km_Aggregated.tif as data/raw/nigeria/population.tif
+     → Rerun pipeline: python scripts/run_pipeline.py --country nigeria
+     → Now population is real, others still synthetic
+   
+   Download NASA Nightlight (requires Earthdata account):
+     → Place VNP46A4_*.tif as data/raw/nigeria/nightlight.tif
+     → Rerun pipeline
+     → Now population + nightlight are real
+   
+   And so on for other sources...
+   
+   STEP 4: Full real data (Production)
+   ────────────────────────────────────
+   Download all 4-5 files per country
+   → Run final pipeline
+   → Deploy with accurate scores
+
+6. TIME ESTIMATES FOR DATA DOWNLOAD:
+
+   WorldPop population.tif
+     Size: 500 MB - 2 GB per country
+     Download: 5-20 minutes
+     Setup: 2 minutes
+   
+   NASA Black Marble nightlight.tif
+     Size: 100 MB - 500 MB per country
+     Download: 10-30 minutes (plus Earthdata registration)
+     Setup: 5 minutes
+   
+   OSM Transmission Lines (GeoJSON)
+     Size: 10 MB - 100 MB per country
+     Download: 2-10 minutes
+     Conversion: 5-20 minutes (requires ogr2ogr)
+   
+   GADM Boundaries (GeoJSON)
+     Size: 1 MB - 20 MB per country
+     Download: 1-2 minutes
+     Setup: 1 minute
+   
+   Total per country: 30 min - 1.5 hours of download time
+                     15-30 min setup/conversion time
+
+7. EXAMPLE: Running Nigeria pipeline
+
+   WITH MOCK DATA (no downloads):
+   ──────────────────────────────
+   $ python scripts/run_pipeline.py --country nigeria --mock
+   === PUCMT Pipeline START | country=Nigeria ===
+   Step 1/3: Building cluster GeoDataFrame for Nigeria...
+     → Generated 52 grid cells for Nigeria
+     → Population_raw: mock (lognormal distribution)
+     → Nightlight_raw: zeros
+     → SME_count_raw: mock Poisson
+     → Grid_distance_km_raw: from GRID_NODES (Lagos, Abuja, Kano, etc.)
+   Step 2/3: Computing investability scores...
+     → Scored 52 clusters | HIGH=8 MED=26 LOW=18 | avg=48.3
+   Step 3/3: Writing to database...
+     → 52 clusters written
+   === PUCMT Pipeline COMPLETE | clusters=52 | 12.5s ===
+   
+   WITH REAL DATA (after downloading):
+   ────────────────────────────────────
+   $ python scripts/run_pipeline.py --country nigeria
+   === PUCMT Pipeline START | country=Nigeria ===
+   Step 1/3: Building cluster GeoDataFrame for Nigeria...
+     → Loaded 36 admin boundaries (LGA level)
+     → Population_raw: real from population.tif
+     → Nightlight_raw: real from nightlight.tif
+     → SME_count_raw: real from sme_data.csv (or mock if missing)
+     → Grid_distance_km_raw: real from transmission_lines.geojson
+   Step 2/3: Computing investability scores...
+     → Scored 36 clusters | HIGH=12 MED=18 LOW=6 | avg=52.7
+   Step 3/3: Writing to database...
+     → 36 clusters written
+   === PUCMT Pipeline COMPLETE | clusters=36 | 45.2s ===
+
+
+SUMMARY TABLE - DATA FETCHING:
+══════════════════════════════════════════════════════════════════════════════
+
+Data Source        | Downloaded? | Extracted? | Fallback?  | Required?
+─────────────────────────────────────────────────────────────────────────────
+Nightlight TIFF    | MANUAL      | AUTO       | YES (zero) | NO
+Population TIFF    | MANUAL      | AUTO       | YES (mock) | NO
+SME CSV            | MANUAL      | AUTO       | YES (mock) | NO
+Transmission Lines | MANUAL      | AUTO       | YES (mock) | NO
+Admin Boundaries   | MANUAL      | AUTO       | YES (grid) | NO
+
+PIPELINE CAN RUN:  Without ANY real data (mock mode)
+                   Without Some data (partial real)
+                   With ALL real data (production)
+                   
+Best Practice:     Start with --mock flag, add real data incrementally
+
+
+================================================================================
+HOW TO WORK WITH DATA
+================================================================================
+
+STARTING FRESH (Zero data files):
+──────────────────────────────────
+
+# Option 1: Seed demo data (fastest)
+python scripts/seed_data.py --country nigeria --count 100
+
+# Option 2: Run pipeline with mock data
+python scripts/run_pipeline.py --country nigeria --mock
+
+# Option 3: Add gradual data files
+# 1. Download WorldPop → place at data/raw/nigeria/population.tif
+# 2. Run: python scripts/run_pipeline.py --country nigeria
+# 3. Download more files...
+# 4. Rerun pipeline
+
+
+ADDING REAL DATA:
+──────────────────
+
+1. Create directory structure:
+   mkdir -p data/raw/nigeria
+   mkdir -p data/raw/kenya
+   mkdir -p data/raw/ghana
+   (repeat for each country you want to support)
+
+2. Download and place files:
+   data/raw/nigeria/
+     population.tif                    (from WorldPop)
+     nightlight.tif                    (from NASA Earthdata)
+     transmission_lines.geojson        (from OSM/GeoFabrik)
+     admin_boundaries.geojson          (from GADM)
+     sme_data.csv                      (optional, user-provided)
+
+3. Run pipeline:
+   python scripts/run_pipeline.py --country nigeria
+
+4. Query results:
+   curl "http://localhost:8000/clusters?country=nigeria&min_score=40"
+
+
+CHECKING DATA STATUS:
+──────────────────────
+
+# What data exists for Nigeria?
+ls -lh data/raw/nigeria/
+
+# Check database for Nigeria clusters:
+curl "http://localhost:8000/clusters?country=nigeria" | jq '.total'
+
+# Check API for available countries:
+curl "http://localhost:8000/countries" | jq '.[]' | head
+
+
+MONITORING PIPELINE:
+─────────────────────
+
+# Watch pipeline logs:
+tail -f logs/pucmt_$(date +%Y-%m-%d).log
+
+# Check pipeline by country in DB (psql):
+SELECT country, COUNT(*) as clusters, AVG(final_score) as avg_score
+FROM clusters
+GROUP BY country
+ORDER BY COUNT(*) DESC;
+
+
+================================================================================
+CONFIGURATION REFERENCE (.env file)
+================================================================================
+
+ACTIVE_COUNTRY=nigeria
+  Purpose: Default country for data paths
+  Used by: Pipeline when no --country specified
+  Example: ACTIVE_COUNTRY=kenya → reads from data/raw/kenya/
+
+DATABASE_URL=postgresql+asyncpg://pucmt:pucmt_pass@db:5432/pucmt_db
+  Purpose: Async PostgreSQL connection string
+  Format: postgresql+asyncpg://user:password@host:port/database
+  Note: 'db' hostname works in Docker (service name)
+        'localhost' works for local setup
+
+REDIS_URL=redis://redis:6379
+  Purpose: Redis cache connection
+  Format: redis://[user:password@]host:port[/db]
+
+CACHE_TTL_SECONDS=3600
+  Purpose: How long to cache cluster queries
+  Tradeoff: Higher = stale data, better performance
+            Lower = fresh data, more compute
+
+LOG_LEVEL=INFO
+  Purpose: Logging verbosity
+  Values: DEBUG, INFO, WARNING, ERROR, CRITICAL
+
+CORS_ORIGINS=http://localhost:3000,https://myapp.com
+  Purpose: Allowed frontend URLs (comma-separated)
+  Default: Allows localhost for development
+
+WEIGHTS (Scoring algorithm):
+  WEIGHT_NIGHTLIGHT=0.30
+  WEIGHT_POPULATION=0.25
+  WEIGHT_SME=0.20
+  WEIGHT_GRID_DISTANCE=0.15
+  WEIGHT_MARKET_ACTIVITY=0.10
+
+  Adjusting weights:
+  - Increase WEIGHT_POPULATION to favor populous areas
+  - Increase WEIGHT_SME to favor existing enterprises
+  - Increase WEIGHT_GRID_DISTANCE to favor grid-accessible areas
+  - Rerun: python scripts/run_pipeline.py --country nigeria
+    (scores recalculated with new weights)
+
+
+================================================================================
+END OF DOCUMENTATION
+================================================================================
+
+Last Updated: April 26, 2026
+Author: PUCMT Development Team
+Version: 2.0 (Multi-Country Africa Support)
+
+For detailed API documentation: http://localhost:8000/docs
+For deployment guide: See README.md
+For database schema: See sql/schema.sql

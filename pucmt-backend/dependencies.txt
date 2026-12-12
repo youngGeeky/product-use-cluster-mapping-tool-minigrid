@@ -1,0 +1,134 @@
+# =============================================================================
+# PUCMT Backend — Third-Party Dependency Guide
+# =============================================================================
+# Documents every external package, what it does, and setup steps
+# required beyond pip install -r requirements.txt
+# =============================================================================
+
+
+────────────────────────────────────────────────────────────────────────────────
+1. SYSTEM DEPENDENCIES  (install BEFORE pip install -r requirements.txt)
+────────────────────────────────────────────────────────────────────────────────
+
+Package         : PostgreSQL 15+ with PostGIS 3.x extension
+Why needed      : Primary database; PostGIS enables geometry storage & spatial queries
+Install (Mac)   : brew install postgresql@15 postgis
+After install   : psql -U pucmt -d pucmt_db -c "CREATE EXTENSION postgis;"
+Docs            : https://postgis.net/documentation/
+
+Package         : GDAL / OGR  ≥3.6
+Why needed      : C library underlying Fiona, Rasterio, and GeoPandas I/O
+Install (Mac)   : brew install gdal
+Verify          : gdal-config --version
+Docs            : https://gdal.org
+
+Package         : PROJ  ≥9.0
+Why needed      : Coordinate reference system transformations (used by pyproj)
+Install (Mac)   : brew install proj
+Docs            : https://proj.org
+
+Package         : libspatialindex
+Why needed      : R-tree spatial index (required by Rtree / GeoPandas .sindex)
+Install (Mac)   : brew install spatialindex
+Docs            : https://libspatialindex.github.io
+
+Package         : Redis  ≥7.0
+Why needed      : In-memory cache for computed cluster scores
+Install (Mac)   : brew install redis
+Start           : brew services start redis
+Docs            : https://redis.io/docs
+
+
+────────────────────────────────────────────────────────────────────────────────
+2. PYTHON PACKAGES (all installed via pip install -r requirements.txt)
+────────────────────────────────────────────────────────────────────────────────
+
+fastapi         : ASGI web framework; defines all REST endpoints
+uvicorn         : ASGI server to run FastAPI
+sqlalchemy      : ORM + query builder (async-capable)
+alembic         : Database migration tool for SQLAlchemy
+asyncpg         : High-performance async PostgreSQL driver
+psycopg2-binary : Sync PostgreSQL driver (used in scripts)
+geoalchemy2     : SQLAlchemy extension for PostGIS geometry columns
+geopandas       : Geospatial DataFrame operations
+shapely         : Geometry primitives (Point, Polygon, etc.)
+pyproj          : Python bindings for PROJ CRS transformations
+fiona           : Reads/writes vector data formats (GeoJSON, Shapefile)
+rasterio        : Reads NASA nightlight and WorldPop TIFF files
+rasterstats     : Zonal statistics from rasters within polygons
+rtree           : Spatial index for fast bounding-box queries
+pandas          : Tabular data manipulation
+numpy           : Numerical operations and normalisation
+scipy           : Distance calculations and interpolation
+httpx           : Async HTTP client for external APIs
+requests        : Sync HTTP for scripts
+aiofiles        : Async file I/O
+pydantic        : Request/response validation schemas
+pydantic-settings: Loads config from .env into typed Settings class
+redis           : Python Redis client
+aiocache        : Async caching decorators
+loguru          : Structured logging with rotation
+prometheus-fastapi-instrumentator: Exposes /metrics for Prometheus
+
+
+────────────────────────────────────────────────────────────────────────────────
+3. EXTERNAL DATA SOURCES (requiring manual download)
+────────────────────────────────────────────────────────────────────────────────
+
+NASA Black Marble (nightlight raster)
+  URL     : https://blackmarble.gsfc.nasa.gov
+  Product : VNP46A2 (daily) or VNP46A4 (annual composite) — GeoTIFF
+  Account : Free NASA Earthdata account required
+  Steps   : Register → search for country bounding box → download GeoTIFF tiles
+  Save to : data/raw/{country}/nightlight.tif
+
+WorldPop population grid
+  URL     : https://www.worldpop.org/geodata/listing?id=29
+  Format  : GeoTIFF (100m resolution) — free download, no account needed
+  Save to : data/raw/{country}/population.tif
+
+OpenStreetMap transmission lines
+  URL     : https://download.geofabrik.de/africa/
+  Convert : ogr2ogr -f GeoJSON transmission_lines.geojson input.osm.pbf lines \
+              -where "power='line' OR power='cable'"
+  Save to : data/raw/{country}/transmission_lines.geojson
+  Note    : Optional — pipeline uses mock distances if file missing
+
+Admin boundaries (LGA/district level)
+  URL     : https://gadm.org/download_country.html
+  Format  : Level 2 GeoJSON — free download
+  Save to : data/raw/{country}/admin_boundaries.geojson
+  Note    : Optional — pipeline auto-generates grid cells if file missing
+
+
+────────────────────────────────────────────────────────────────────────────────
+4. ONE-COMMAND SETUP (Mac with Homebrew)
+────────────────────────────────────────────────────────────────────────────────
+
+# System deps
+brew install postgresql@15 postgis gdal proj spatialindex redis
+
+# Start services
+brew services start postgresql@15
+brew services start redis
+
+# Python env
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+
+# Database
+psql postgres -c "CREATE USER pucmt WITH PASSWORD 'pucmt_pass';"
+psql postgres -c "CREATE DATABASE pucmt_db OWNER pucmt;"
+psql -U pucmt -d pucmt_db -c "CREATE EXTENSION postgis;"
+psql -U pucmt -d pucmt_db -f sql/schema.sql
+
+# Configure
+cp .env.example .env
+
+# Seed mock data (no real data files needed)
+python scripts/seed_data.py --country nigeria
+
+# Start server
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000

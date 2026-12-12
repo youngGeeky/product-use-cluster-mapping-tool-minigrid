@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment files
+.env
+!.env.example
+
+# Data files (large — download separately per instructions in data/raw/README.txt)
+data/raw/*/nightlight.tif
+data/raw/*/population.tif
+data/raw/*/transmission_lines.geojson
+data/raw/*/admin_boundaries.geojson
+data/processed/
+data/raw/*
+
+# Logs
+logs/
+*.log
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+test/
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+prompt.txt
+Possible_feature_update.txt
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Alembic
+alembic/versions/*.py
+

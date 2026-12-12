@@ -1,0 +1,34 @@
+First, a reality check on the current data
+Real data exists for most seeded countries (Nigeria, Kenya, Ghana, Benin, Egypt, South Africa): NASA Black Marble nightlight, WorldPop population, OSM transmission lines, admin boundaries. That's a genuine foundation.
+But grid distance (grid_distance.py) falls back to a haversine distance from a hand-typed list of ~3 city coordinates per country whenever the real transmission file is missing — and even where OSM transmission data exists, OSM power-line tagging in Africa is famously incomplete (no substation capacity, no voltage class, no "available headroom").
+SME/"market activity" data (population_ingest.py:31) is either a coarse per-state aggregate CSV or, if missing, literally np.random.poisson() fake shop counts — yet it feeds 20% of the score with no flag distinguishing real from fabricated.
+Nightlight is a single annual 2025 snapshot — no time series, so no trend/growth signal.
+This isn't a knock on the build — it's a strong prototype. But it means the score's authority is currently unverifiable from the outside, which is exactly what a buyer's technical due diligence will probe first.
+
+What's missing, prioritized by what would actually make a mini-grid/utility company say yes
+1. Data credibility (deal-breaker tier)
+
+A per-cluster data-quality flag — "real WorldPop data" vs "mock fallback" — so scores don't silently mix real and fake inputs with equal authority.
+Real substation/transmission data with voltage class and capacity, not just line proximity — buyers need to know if a connection is even feasible, not just close.
+Multi-period nightlight (the dev already flagged this in Possible_feature_update.txt) to show growth trend, not a single frozen snapshot.
+A written methodology doc an investor's analyst can audit — sources, assumptions, known limitations.
+2. Decision-relevant data a mini-grid company actually filters on
+
+Electrification status — is this cluster already grid-connected, served by a competitor's mini-grid, or truly unserved? This is usually the #1 go/no-go filter and it doesn't exist yet.
+Demand/load estimate in kWh or expected connections — an "investability score" doesn't size a plant; developers need projected demand.
+Solar irradiance / renewable resource data — essential for sizing a solar mini-grid, currently absent.
+Ability-to-pay proxy (mobile money agent density, telecom coverage) — nightlight+population is a weak substitute for what actually predicts bill collection.
+Road/terrain accessibility — drives construction cost, not currently modeled.
+Regulatory zone / licensed mini-grid boundaries (e.g., Nigeria's REA/NERC minigrid registry) so a buyer doesn't propose a site that's already licensed to someone else.
+3. Commercial/SaaS readiness
+
+Authentication/API keys — the API is currently fully open, no auth (also flagged in the dev's own notes). Can't sell metered access without it.
+CSV/Excel/shapefile export for a single site or filtered set (also already flagged as a to-do) — buyers need this for their own due-diligence decks.
+Usage metering/billing hooks if you intend a subscription or per-report pricing model.
+User accounts, saved filters/watchlists — a DisCo evaluating hundreds of clusters needs to save shortlists, not re-filter every session.
+A hosted/production deployment — right now it only runs via Docker Compose locally; a buyer needs a live URL to trial it.
+4. Trust and differentiation
+
+Validation against known outcomes — e.g., backtest the score against sites that are already known to be viable/non-viable, to prove the score correlates with reality.
+A "why this score" breakdown per cluster in the buyer-facing UI (the radar chart exists — pairing it with plain-language reasoning would help non-technical stakeholders).
+What-if weight adjustment in the UI, not just a .env restart — lets a buyer's team apply their own priorities live during a demo.

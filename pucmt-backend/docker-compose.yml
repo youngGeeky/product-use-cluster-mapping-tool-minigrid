@@ -1,0 +1,57 @@
+services:
+  # ── PostgreSQL + PostGIS ────────────────────────────────────
+  db:
+    image: postgis/postgis:15-3.4
+    container_name: pucmt_db
+    environment:
+      POSTGRES_USER:     pucmt
+      POSTGRES_PASSWORD: pucmt_pass
+      POSTGRES_DB:       pucmt_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pucmt -d pucmt_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Redis ───────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    platform: linux/arm64 
+    container_name: pucmt_redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # ── FastAPI backend ─────────────────────────────────────────
+  api:
+    build: .
+    platform: linux/arm64 
+    container_name: pucmt_api
+    env_file: .env
+    environment:
+      DATABASE_URL:      postgresql+asyncpg://pucmt:pucmt_pass@db:5432/pucmt_db
+      DATABASE_URL_SYNC: postgresql+psycopg2://pucmt:pucmt_pass@db:5432/pucmt_db
+      REDIS_URL:         redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:

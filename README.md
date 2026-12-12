@@ -136,6 +136,13 @@ Where source files are unavailable, it can fall back to generated or
 mocked values. Generated fallback values should not be treated as observed
 field measurements.
 
+### Sample nightlight raster
+
+The repository includes a Spain nightlights GeoTIFF as a sample raster:
+[download `nightlight_spain.tif`](DATA_/Nightlight_data/nightlight_spain.tif)
+(about 22 MB). GitHub does not display GeoTIFFs inline; download the file and
+open it with GIS software such as QGIS.
+
 The default composite score is:
 
 ```text

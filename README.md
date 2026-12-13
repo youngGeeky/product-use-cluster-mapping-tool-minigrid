@@ -12,7 +12,7 @@ The repository contains:
   Redis caching, data pipelines, and cluster scoring.
 - `pucmt-frontend/` - React and Leaflet dashboard for countries, maps, filters,
   cluster details, and score visualisation.
-- `DATA_/` - Standalone data and nightlight visualisation utilities.
+- `data/` - Standalone data and nightlight visualisation utilities.
 
 ## Features
 
@@ -122,7 +122,7 @@ The frontend is configured through `pucmt-frontend/.env`:
 | `REACT_APP_API_URL` | FastAPI backend URL |
 | `REACT_APP_API_KEY` | API key sent with backend requests |
 
-## Data and Scoring
+## Data
 
 Country-specific raw files are stored under:
 
@@ -136,14 +136,19 @@ Where source files are unavailable, it can fall back to generated or
 mocked values. Generated fallback values should not be treated as observed
 field measurements.
 
-### Sample nightlight raster
-
 The repository includes a Spain nightlights GeoTIFF as a sample raster:
-[download `nightlight_spain.tif`](DATA_/Nightlight_data/nightlight_spain.tif)
+[download `nightlight_spain.tif`](data/Nightlight_data/nightlight_spain.tif)
 (about 22 MB). GitHub does not display GeoTIFFs inline; download the file and
 open it with GIS software such as QGIS.
 
-The default composite score is:
+## How the Investability Score Works
+
+For each scoring run, the six inputs are min-max normalized across the clusters
+being scored. Grid distance is inverted so clusters closer to mapped grid
+infrastructure receive a higher score. The configured weights are then combined
+and scaled to a score from 0 to 100:
+
+Default weights are:
 
 ```text
 25% nightlight
@@ -154,8 +159,10 @@ The default composite score is:
 15% solar irradiance
 ```
 
-Weights must sum to `1.0`. The API and environment settings define the active
-implementation and thresholds.
+Weights must sum to `1.0`. Scores are classified as HIGH (70 and above), MED
+(40 to below 70), or LOW (below 40). Weights are configurable in the backend
+environment. Missing source files may trigger mocked or estimated inputs, so
+the score should be interpreted alongside its data quality and limitations.
 
 ## Common Backend Commands
 
@@ -190,7 +197,7 @@ pucmt-minigrid/
 │   ├── src/                 # React dashboard
 │   ├── public/              # Static public assets
 │   └── build/               # Production build output
-├── DATA_/                   # Nightlight analysis utilities
+├── data/                    # Nightlight analysis utilities and sample rasters
 └── README.md
 ```
 
